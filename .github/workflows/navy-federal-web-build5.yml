@@ -1,0 +1,132 @@
+name: Navy Federal Web v1.0 Build 5 - Unsigned Candidate
+
+on:
+  push:
+    branches: [wip/navy-federal-web-build5]
+    paths:
+      - 'Projects/NavyFederalWeb/drafts/Build5/**'
+      - '.github/workflows/navy-federal-web-build5.yml'
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  ios-unsigned-candidate:
+    runs-on: macos-15
+    timeout-minutes: 35
+    defaults:
+      run:
+        working-directory: Projects/NavyFederalWeb/drafts/Build5
+    steps:
+      - uses: actions/checkout@v4
+      - name: Retrieve exact original Build 4 artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: NavyFederal-v1.0-Build4-unsigned-candidate
+          run-id: 46148343783
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/nf-build4
+      - name: Verify prior source and preserve exact app icon and app entry
+        run: |
+          set -euo pipefail
+          OLD="$RUNNER_TEMP/nf-build4"
+          echo "df0f09a4dd7d7029744c918f365356cb418623c48fa3973a81ab1411a39b42ec  $OLD/NavyFederal-v1.0-Build4-SOURCE.zip" | shasum -a 256 -c -
+          echo "267027da4e7146df6ffb77af46f1c4f8f78cb5f729c76869ee3e4d1e5f2b70ed  $OLD/NavyFederal-v1.0-Build4-unsigned.ipa" | shasum -a 256 -c -
+          unzip -q "$OLD/NavyFederal-v1.0-Build4-SOURCE.zip" -d "$RUNNER_TEMP/nf-original"
+          cp -R "$RUNNER_TEMP/nf-original/BankWebAccess/Assets.xcassets" BankWebAccess/
+          cp "$RUNNER_TEMP/nf-original/BankWebAccess/BankWebAccessApp.swift" BankWebAccess/
+          diff -qr "$RUNNER_TEMP/nf-original/BankWebAccess/Assets.xcassets" BankWebAccess/Assets.xcassets
+          diff -u "$RUNNER_TEMP/nf-original/BankWebAccess/BankWebAccessApp.swift" BankWebAccess/BankWebAccessApp.swift
+          sed 's/CURRENT_PROJECT_VERSION: "4"/CURRENT_PROJECT_VERSION: "5"/' "$RUNNER_TEMP/nf-original/project.yml" > "$RUNNER_TEMP/nf-expected.yml"
+          diff -u "$RUNNER_TEMP/nf-expected.yml" project.yml
+          diff -u "$RUNNER_TEMP/nf-original/BankWebAccess/BankWebsite.swift" BankWebAccess/BankWebsite.swift
+          sed 's/Version 1.0 Build 4/Version 1.0 Build 5/' "$RUNNER_TEMP/nf-original/tests/main.swift" > "$RUNNER_TEMP/nf-expected-test.swift"
+          diff -u "$RUNNER_TEMP/nf-expected-test.swift" tests/main.swift
+      - name: Run production website-policy Safe Self-Test
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          swiftc BankWebAccess/BankWebsite.swift tests/main.swift -o "$RUNNER_TEMP/nf-policy-test"
+          "$RUNNER_TEMP/nf-policy-test" | tee dist/SAFE-SELF-TEST.txt
+          grep -F '14 PASS, 0 FAIL' dist/SAFE-SELF-TEST.txt
+          printf '\nNOT TESTED: real iPhone launch, UI layout, WebKit persistent data across process termination, website sign-in/MFA, redirect/pop-up compatibility, external Safari opening, retry controls, signed update. No device or banking credentials available.\n' >> dist/SAFE-SELF-TEST.txt
+      - name: Compile unsigned iOS ARM64 app
+        run: |
+          set -euo pipefail
+          xcodebuild -version
+          brew install xcodegen
+          xcodegen generate --spec project.yml
+          xcodebuild -project BankWebAccess.xcodeproj -scheme BankWebAccess -configuration Release -sdk iphoneos -destination 'generic/platform=iOS' -derivedDataPath "$PWD/DerivedData" CODE_SIGNING_ALLOWED=NO build | tee dist/xcodebuild.log
+      - name: Audit actual app and IPA
+        run: |
+          set -euo pipefail
+          APP="$PWD/DerivedData/Build/Products/Release-iphoneos/BankWebAccess.app"
+          mkdir -p dist/Payload
+          ditto "$APP" dist/Payload/BankWebAccess.app
+          (cd dist && zip -qry NavyFederal-v1.0-Build5-unsigned.ipa Payload)
+          file "$APP/BankWebAccess" | tee dist/binary-architecture.txt
+          file "$APP/BankWebAccess" | grep -qi arm64
+          export APP
+          python3 - <<'PY' | tee dist/STATIC-VERIFICATION.txt
+          import os, plistlib, pathlib, zipfile, json
+          app = pathlib.Path(os.environ["APP"])
+          p = plistlib.loads((app/"Info.plist").read_bytes())
+          source = pathlib.Path("BankWebAccess/ContentView.swift").read_text()
+          policy = pathlib.Path("BankWebAccess/BankWebsite.swift").read_text()
+          old = pathlib.Path(os.environ["RUNNER_TEMP"])/"nf-original/BankWebAccess/Assets.xcassets/AppIcon.appiconset"
+          new = pathlib.Path("BankWebAccess/Assets.xcassets/AppIcon.appiconset")
+          catalog = json.loads((new/"Contents.json").read_text())
+          ipa = pathlib.Path("dist/NavyFederal-v1.0-Build5-unsigned.ipa")
+          with zipfile.ZipFile(ipa) as z:
+              names = z.namelist()
+              checks = {
+                "bundle ID preserved": p["CFBundleIdentifier"]=="com.fireworkstars46.bankwebaccess",
+                "version 1.0": p["CFBundleShortVersionString"]=="1.0",
+                "build 5": p["CFBundleVersion"]=="5",
+                "iOS 16 minimum": p["MinimumOSVersion"]=="16.0",
+                "display name unchanged": p["CFBundleDisplayName"]=="Navy Federal",
+                "iPhone target": p["UIDeviceFamily"]==[1],
+                "executable exists": (app/"BankWebAccess").stat().st_size>0,
+                "asset catalog compiled": (app/"Assets.car").stat().st_size>0,
+                "app icon plist": p["CFBundleIcons"]["CFBundlePrimaryIcon"]["CFBundleIconName"]=="AppIcon",
+                "launcher icon PNG packaged": any(n.endswith("AppIcon60x60@2x.png") for n in names),
+                "original icon files identical": all((new/f.name).read_bytes()==f.read_bytes() for f in old.iterdir() if f.is_file()),
+                "all catalog images present": all((new/i["filename"]).stat().st_size>0 for i in catalog["images"]),
+                "no foreign provisioning profile": not any(n.endswith("embedded.mobileprovision") for n in names),
+                "no embedded signature directory": not any("/_CodeSignature/" in n for n in names),
+                "IPA ZIP integrity": z.testzip() is None,
+                "persistent WebKit storage configured": "configuration.websiteDataStore = .default()" in source,
+                "no modal Safari toolbar or launcher": "SFSafariViewController" not in source and "browser = WKWebView" in source,
+                "direct launch": "openOnce()" in source and "browser.load(URLRequest(url: BankWebsite.home))" in source,
+                "visible unofficial website identity": 'identity.text = "Unofficial • " + host' in source,
+                "HTTPS site policy used for navigation and response": "BankWebsite.isAllowed(url)" in source and "BankWebsite.isAllowed(response.response.url)" in source,
+                "no cookie inspection, scripts, network interception or TLS overrides": all(s not in source for s in ["evaluateJavaScript","WKUserScript","addScriptMessageHandler","httpCookieStore","URLSession","didReceive challenge","removeData("]),
+                "no foreground reload callback": all(s not in source for s in ["viewDidAppear","willEnterForeground","didBecomeActive"]),
+                "official HTTPS homepage": 'https://www.navyfederal.org/' in policy,
+                "system Safari fallback": "UIApplication.shared.open(BankWebsite.home)" in source,
+                "normal header contains only identity": "UIStackView(arrangedSubviews: [identity])" in source and "UIStackView(arrangedSubviews: [identity, safari])" not in source,
+                "Safari button in hidden recovery panel": "recovery.addArrangedSubview(safari)" in source and "recovery.isHidden = true" in source,
+                "identity text legible and dynamic": "identity.textColor = .label" in source and "identity.adjustsFontForContentSizeCategory = true" in source and "identity.font = .preferredFont(forTextStyle: .caption2)" in source,
+                "same website policy": policy == (pathlib.Path(os.environ["RUNNER_TEMP"])/"nf-original/BankWebAccess/BankWebsite.swift").read_text(),
+              }
+          for k,v in checks.items(): print(("PASS" if v else "FAIL")+": "+k)
+          print(f"Version 1.0 Build 5: {sum(checks.values())} PASS, {sum(not v for v in checks.values())} FAIL")
+          if not all(checks.values()): raise SystemExit(1)
+          PY
+          (zip -qr dist/NavyFederal-v1.0-Build5-SOURCE.zip BankWebAccess project.yml tests README.md -x '*.DS_Store')
+          (cd dist && shasum -a 256 NavyFederal-v1.0-Build5-unsigned.ipa NavyFederal-v1.0-Build5-SOURCE.zip > SHA256SUMS.txt)
+      - name: Upload unsigned candidate and evidence
+        uses: actions/upload-artifact@v4
+        with:
+          name: NavyFederal-v1.0-Build5-unsigned-candidate
+          path: |
+            Projects/NavyFederalWeb/drafts/Build5/dist/NavyFederal-v1.0-Build5-unsigned.ipa
+            Projects/NavyFederalWeb/drafts/Build5/dist/NavyFederal-v1.0-Build5-SOURCE.zip
+            Projects/NavyFederalWeb/drafts/Build5/dist/SHA256SUMS.txt
+            Projects/NavyFederalWeb/drafts/Build5/dist/STATIC-VERIFICATION.txt
+            Projects/NavyFederalWeb/drafts/Build5/dist/SAFE-SELF-TEST.txt
+            Projects/NavyFederalWeb/drafts/Build5/dist/binary-architecture.txt
+            Projects/NavyFederalWeb/drafts/Build5/dist/xcodebuild.log
+          if-no-files-found: error
+          retention-days: 30
