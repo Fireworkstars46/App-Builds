@@ -49,3 +49,6 @@ jobs:
           EOF
           python3 Android-Release-System/scripts/verify_release_contract.py --project-dir "$TMP" --metadata-only
           rm -rf "$TMP"
+
+      - name: Test shared and dedicated signing gates with isolated fixtures
+        run: python3 -m unittest discover -s Android-Release-System/scripts -p 'test_*.py' -v

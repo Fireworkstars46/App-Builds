@@ -8,7 +8,7 @@ on:
         required: true
         type: string
       environment_name:
-        description: GitHub Environment containing this app's private signing secrets
+        description: GitHub Environment containing the selected permanent signing secrets
         required: true
         type: string
       publish_release:
@@ -27,6 +27,7 @@ jobs:
     environment: ${{ inputs.environment_name }}
     env:
       PROJECT_DIR: ${{ inputs.project_dir }}
+      SIGNING_ENVIRONMENT: ${{ inputs.environment_name }}
       ANDROID_HOME: /usr/local/lib/android/sdk
       ANDROID_SDK_ROOT: /usr/local/lib/android/sdk
 
@@ -68,9 +69,9 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          python3 Android-Release-System/scripts/verify_release_contract.py --project-dir "$PROJECT_DIR" --metadata-only
+          python3 Android-Release-System/scripts/verify_release_contract.py --project-dir "$PROJECT_DIR" --environment-name "$SIGNING_ENVIRONMENT" --metadata-only
 
-      - name: Require app-specific private signing secrets
+      - name: Require selected permanent private signing secrets
         shell: bash
         env:
           KEYSTORE_B64: ${{ secrets.ANDROID_RELEASE_KEYSTORE_B64 }}
@@ -130,6 +131,7 @@ jobs:
           test -x "$APKSIGNER"
           python3 Android-Release-System/scripts/verify_release_contract.py \
             --project-dir "$PROJECT_DIR" \
+            --environment-name "$SIGNING_ENVIRONMENT" \
             --apk "$APK" \
             --aapt "$AAPT" \
             --apksigner "$APKSIGNER"

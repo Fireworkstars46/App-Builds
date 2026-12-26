@@ -79,6 +79,28 @@ def verify_recovery_gate(project_dir: Path, expected: str) -> None:
         fail('recovered-backup fingerprint does not match expected permanent signer')
 
 
+SHARED_ENVIRONMENT = 'android-shared-permanent'
+SHARED_DIR = Path(__file__).resolve().parent.parent / 'shared-signing'
+
+
+def verify_signing_mode(project_dir: Path, config: dict[str, str], expected: str,
+                        environment_name: str | None, shared_dir: Path = SHARED_DIR) -> None:
+    mode = config.get('SIGNING_MODE', 'dedicated')
+    if mode not in ('dedicated', 'shared'):
+        fail('unknown SIGNING_MODE; use dedicated or shared')
+    if mode == 'dedicated':
+        if environment_name == SHARED_ENVIRONMENT:
+            fail('dedicated project cannot use shared signing environment')
+        verify_recovery_gate(project_dir, expected)
+        return
+    if environment_name != SHARED_ENVIRONMENT:
+        fail('shared signing requires android-shared-permanent environment')
+    shared_expected = read_expected_signer(shared_dir)
+    if expected != shared_expected:
+        fail('project signer does not match central shared signer')
+    verify_recovery_gate(shared_dir, shared_expected)
+
+
 def run(cmd: list[str]) -> str:
     proc = subprocess.run(cmd, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
     if proc.returncode != 0:
@@ -129,6 +151,7 @@ def verify_apk(apk: Path, config: dict[str, str], expected_signer: str, aapt: st
 def main() -> None:
     parser = argparse.ArgumentParser(description='Fail-closed Android release identity verification.')
     parser.add_argument('--project-dir', required=True)
+    parser.add_argument('--environment-name')
     parser.add_argument('--apk')
     parser.add_argument('--aapt')
     parser.add_argument('--apksigner')
@@ -138,7 +161,7 @@ def main() -> None:
     project = Path(args.project_dir).resolve()
     config = parse_env(project / 'release' / 'RELEASE_CONFIG.env')
     expected = read_expected_signer(project)
-    verify_recovery_gate(project, expected)
+    verify_signing_mode(project, config, expected, args.environment_name)
 
     if args.metadata_only:
         print('PASS: release metadata and recovery gate are valid')

@@ -1,0 +1,2 @@
+PENDING
+# Real durable-backup recovery evidence required before PASS.
